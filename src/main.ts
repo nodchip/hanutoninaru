@@ -2,8 +2,8 @@
 import { Board, dotRadius } from './board'
 import { dispatch } from './dispatch'
 import { lightTime } from './feedback'
-import { HEIGHT, Puzzle, WIDTH } from './puzzle'
-import { dutyTotals, loadSaveData, recordStageClear, storeSaveData } from './save'
+import { HEIGHT, inCircle, Puzzle, WIDTH } from './puzzle'
+import { dutyTotals, loadSaveData, recordStageClear, rememberAttempt, storeSaveData } from './save'
 import { dutyStages, stages as protectedStages, stagesFor } from './stages'
 import './style.css'
 
@@ -17,6 +17,7 @@ const storage = (() => {
   try { return window.localStorage } catch { return undefined }
 })()
 const save = loadSaveData(storage)
+audio.muted = save.muted === true
 const firstTitle = 'はぬとになる'
 const secondTitle = '人は死ぬと電柱になる'
 const terminalTitle = '<span>人は死ぬと</span><wbr><span>電柱になる</span>'
@@ -42,7 +43,13 @@ function bindMute() {
     mute.textContent = audio.muted ? '音なし' : '音あり'
     mute.setAttribute('aria-pressed', String(!audio.muted))
   }
-  mute.onclick = () => { audio.toggleMute(); refresh() }
+  mute.onclick = () => {
+    audio.toggleMute()
+    if (audio.muted) save.muted = true
+    else delete save.muted
+    storeSaveData(storage, save)
+    refresh()
+  }
   refresh()
 }
 
@@ -51,9 +58,9 @@ function theme(dark: boolean) {
   document.title = dark ? secondTitle : firstTitle
 }
 
-function startStage(index: number) {
+function startStage(index: number, selectedIds?: readonly number[]) {
   audio.unlock()
-  playStage(index)
+  playStage(index, selectedIds)
 }
 
 function stagePicker(terminal: boolean) {
@@ -87,10 +94,12 @@ function titleScreen() {
   theme(terminal)
   const stages = stagesFor(save.activeLoop)
   const records = save.records[save.activeLoop]
+  const attempt = save.attempts?.[save.activeLoop]
   const next = stages.findIndex(stage => !records[stage.id])
   const pendingReveal = !save.loop2Unlocked && Boolean(records[protectedStages.length])
   const hasReport = terminal && Boolean(records[dutyStages.length])
-  const startLabel = pendingReveal ? 'つづきから'
+  const startLabel = attempt ? `${terminal ? '区画' : 'ステージ'} ${number(attempt.stageId)} の続き`
+    : pendingReveal ? 'つづきから'
     : next < 0 ? (terminal ? '最初から当直する' : 'はじめから')
       : Object.keys(records).length ? 'つづきから' : (terminal ? '当直に入る' : 'あそぶ')
   app.innerHTML = `
@@ -118,7 +127,8 @@ function titleScreen() {
       ${stagePicker(terminal)}
     </section>`
   get('start').onclick = () => {
-    if (pendingReveal) reveal()
+    if (attempt) startStage(attempt.stageId - 1, attempt.selectedIds)
+    else if (pendingReveal) reveal()
     else startStage(next < 0 ? 0 : next)
   }
   if (hasReport) get('duty-report').onclick = ending
@@ -138,7 +148,8 @@ function titleScreen() {
   bindMute()
 }
 
-function playStage(index: number) {
+function playStage(index: number, selectedIds: readonly number[] = []) {
+  const enteredByKeys = document.activeElement?.matches(':focus-visible')
   clearScreen()
   const loop = save.activeLoop
   const terminal = loop === 2
@@ -149,6 +160,7 @@ function playStage(index: number) {
   const { district, note, people } = dispatch[index]
   const subtitle = terminal ? note : stage.hint
   const puzzle = new Puzzle(stage)
+  selectedIds.forEach(id => puzzle.select(id))
   const result = `
           <section id="clear" class="clear" hidden aria-labelledby="clear-heading">
             <div class="result-card">
@@ -173,10 +185,10 @@ function playStage(index: number) {
       <div class="play-layout">
         <div class="board-shell">
           <div class="board-display">
-            <canvas aria-label="${terminal ? '配電図' : 'パズル盤面'}"></canvas>
+            <canvas tabindex="0" aria-label="${terminal ? '配電図' : 'パズル盤面'}" aria-describedby="board-keys"></canvas>
+            <p id="board-keys" class="sr-only">矢印キーで点を選び、EnterかSpaceで確定できます。</p>
             ${terminal ? '<div id="last-callout" class="last-callout" aria-hidden="true" hidden></div>' : ''}
           </div>
-          <p id="preview-status" class="preview-status" aria-live="polite"></p>
           ${terminal ? '' : result}
         </div>
         <aside class="sidebar">
@@ -186,14 +198,15 @@ function playStage(index: number) {
             <div><dt>${terminal ? '最少' : '最短'}</dt><dd>${number(stage.optimalClicks)}</dd></div>
             <div><dt>${terminal ? '未給電' : '残り'}</dt><dd id="remaining"></dd></div>
           </dl>
+          <p id="preview-status" class="preview-status" aria-live="polite"></p>
           <div class="tools">
             <button id="undo">${terminal ? '↶ 取り消す' : '↶ 1手戻す'}</button>
             <button id="reset">${terminal ? '↻ やり直す' : '↻ はじめから'}</button>
           </div>
           ${terminal ? `<section class="words-panel" aria-labelledby="words-heading">
-            <h2 id="words-heading">最期の言葉</h2>
+            <h2 id="words-heading">最期の言葉 <span id="words-count" hidden></span></h2>
             <p id="words-empty">— 記録なし —</p>
-            <ol id="words-log" aria-live="polite"></ol>
+            <ol id="words-log" aria-live="polite" aria-labelledby="words-heading"></ol>
           </section>` : ''}
           ${terminal ? result : ''}
         </aside>
@@ -255,6 +268,12 @@ function playStage(index: number) {
       return li
     })
     log.replaceChildren(...entries)
+    log.scrollTop = 0
+    if (log.scrollHeight > log.clientHeight) log.tabIndex = 0
+    else log.removeAttribute('tabindex')
+    const count = get('words-count')
+    count.textContent = `${entries.length}件`
+    count.hidden = entries.length < 2
     get('words-empty').hidden = entries.length > 0
     if (!callout) return
     callout.hidden = entries.length === 0
@@ -272,16 +291,24 @@ function playStage(index: number) {
       : `${moves}手 ／ 最短 ${stage.optimalClicks}手　あと ${remaining}個`
     undo.disabled = moves === 0
     reset.disabled = moves === 0
-    if (!puzzle.result.cleared) clear.hidden = true
+    canvas.tabIndex = puzzle.result.cleared ? -1 : 0
+    if (!puzzle.result.cleared) {
+      clear.hidden = true
+      reset.hidden = false
+    }
     if (terminal) updateLog()
     board?.refresh()
   }
   const change = (action: () => void) => {
+    const usedKeyboard = document.activeElement?.matches(':focus-visible')
     window.clearTimeout(clearTimer)
     board?.clearEffects()
     audio.quiet()
     action()
+    rememberAttempt(save, loop, stage.id, puzzle.selected)
+    storeSaveData(storage, save)
     refresh()
+    if (usedKeyboard && !puzzle.selected.length) canvas.focus({ preventScroll: true })
   }
   const restart = () => change(() => puzzle.reset())
   board = new Board(canvas, puzzle, id => {
@@ -301,7 +328,6 @@ function playStage(index: number) {
     }
     if (cleared) {
       const { improved, bestClicks } = recordStageClear(save, loop, stage.id, moves)
-      storeSaveData(storage, save)
       get('score').textContent = terminal
         ? `電柱化 ${moves}名 ／ 最少 ${stage.optimalClicks}名`
         : moves === stage.optimalClicks
@@ -312,19 +338,37 @@ function playStage(index: number) {
         : improved ? '自己ベスト更新' : `自己ベスト ${bestClicks}手`
       clearTimer = window.setTimeout(() => {
         clear.hidden = false
+        if (terminal) reset.hidden = true
         get('clear-heading').focus({ preventScroll: true })
       }, terminal ? 430 : reduced ? 0 : Math.max(710, lightTime(lights.length) + 365))
-    }
+    } else rememberAttempt(save, loop, stage.id, puzzle.selected)
+    storeSaveData(storage, save)
     refresh()
-  }, terminal, (prediction, touching) => {
+  }, terminal, (prediction, touching, usingKeys) => {
     const remaining = stage.points.length - puzzle.result.covered.size
     if (prediction) {
       const progress = `${terminal ? '未給電' : '残り'} ${number(remaining)} → ${number(prediction.remaining)}`
-      const blocked = prediction.blockedLinks.length ? (terminal ? '　壁で遮断' : '　壁で線が止まる') : ''
-      previewStatus.textContent = `${progress}${blocked}${touching ? '　離すと決定' : ''}`
+      const blocked = prediction.blockedLinks.length
+        ? terminal ? '壁で遮断' : prediction.links.length ? '壁で止まる線も' : '壁で線が止まる'
+        : ''
+      const linkOnly = stage.points.filter(point => prediction.newlyLit.has(point.id)
+        && !inCircle(point, prediction.point, prediction.point.radius)).length
+      const connection = prediction.links.length
+        ? (terminal ? `接続 ${prediction.links.length}本` : `線だけで${linkOnly}点`)
+        : !blocked && stage.reach && puzzle.selected.length ? '線が届かない' : ''
+      const confirm = usingKeys ? 'Enterで決定' : touching ? '離すと決定' : ''
+      const labels = [progress, connection, blocked, confirm].filter(Boolean)
+      if (previewStatus.textContent !== labels.join(' ')) {
+        const fragments = labels.flatMap((text, index) => {
+          const label = document.createElement('span')
+          label.textContent = text
+          return index ? [' ', label] : [label]
+        })
+        previewStatus.replaceChildren(...fragments)
+      }
     } else {
-      previewStatus.textContent = !terminal && stage.id === 1
-        ? '手数にかかわらず、すべての点が光ればクリア。' : ''
+      previewStatus.textContent = usingKeys && !puzzle.result.cleared ? '矢印で点を選ぶ'
+        : !terminal && stage.id === 1 ? 'すべての点が光ればクリア。手数は自由です。' : ''
     }
     previewStatus.classList.toggle('active', Boolean(prediction))
   })
@@ -339,6 +383,7 @@ function playStage(index: number) {
   get('home').onclick = titleScreen
   bindMute()
   refresh()
+  if (enteredByKeys) canvas.focus({ preventScroll: true })
 }
 
 function reveal() {
@@ -468,16 +513,16 @@ function ending() {
     <section class="report ending">
       <p class="report-label">配電局　夜間報告</p>
       <h1 tabindex="-1">当直終了</h1>
+      <p class="ending-count">夜間当直の最新報告　${districts} / ${dutyStages.length} 区画</p>
       <dl class="ending-totals">
         <div><dt>電柱化</dt><dd id="converted">${converted}<small> 人</small></dd></div>
         <div><dt>生存者</dt><dd id="survivors">${survivors}<small> 人</small></dd></div>
       </dl>
-      <p class="ending-count">給電済み　${districts} / ${dutyStages.length} 区画</p>
       <p class="report-copy">朝番への申し送り。対岸の配給所から、炊き出しを始めたとの連絡がありました。</p>
       <div class="report-actions">
-        <button id="restart-duty" class="primary">最初から当直する</button>
-        <button id="stage-select">区画を選ぶ</button>
         <button id="end-home">タイトルへ戻る</button>
+        <button id="restart-duty">最初から当直する</button>
+        <button id="stage-select">区画を選ぶ</button>
       </div>
       ${stagePicker(true)}
     </section>`

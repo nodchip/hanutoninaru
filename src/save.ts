@@ -1,4 +1,5 @@
 import { dutyStages, stagesFor } from './stages'
+import { evaluateCoverage } from './puzzle'
 
 export const SAVE_KEY = 'hanutoninaru.save'
 export type Loop = 1 | 2
@@ -10,11 +11,17 @@ interface StageRecord {
 }
 
 type Records = Partial<Record<number, StageRecord>>
+interface Attempt {
+  stageId: number
+  selectedIds: number[]
+}
 
 export interface SaveData {
   loop2Unlocked: boolean
   activeLoop: Loop
   records: Record<Loop, Records>
+  attempts?: Partial<Record<Loop, Attempt>>
+  muted?: true
 }
 
 function emptySave(): SaveData {
@@ -32,7 +39,9 @@ export function loadSaveData(storage?: Pick<Storage, 'getItem'>): SaveData {
     const data = object(JSON.parse(storage?.getItem(SAVE_KEY) ?? '{}'))
     save.loop2Unlocked = data.loop2Unlocked === true
     save.activeLoop = save.loop2Unlocked && data.activeLoop === 2 ? 2 : 1
+    if (data.muted === true) save.muted = true
     const records = object(data.records)
+    const attempts = object(data.attempts)
     for (const loop of [1, 2] as const) {
       if (loop === 2 && !save.loop2Unlocked) continue
       const entries = object(records[loop])
@@ -48,6 +57,14 @@ export function loadSaveData(storage?: Pick<Storage, 'getItem'>): SaveData {
           lastClicks: typeof lastClicks === 'number' && Number.isInteger(lastClicks)
             && lastClicks >= bestClicks && lastClicks <= stage.points.length ? lastClicks : bestClicks,
         }
+      }
+      const { stageId, selectedIds } = object(attempts[loop])
+      const stage = typeof stageId === 'number' ? stagesFor(loop)[stageId - 1] : undefined
+      if (stage && Array.isArray(selectedIds) && selectedIds.length > 0 && selectedIds.length <= stage.points.length
+        && new Set(selectedIds).size === selectedIds.length
+        && selectedIds.every(id => stage.points.some(point => point.id === id))
+        && !evaluateCoverage(stage, selectedIds).cleared) {
+        rememberAttempt(save, loop, stage.id, selectedIds)
       }
     }
   } catch {
@@ -69,7 +86,18 @@ export function recordStageClear(save: SaveData, loop: Loop, stageId: number, cl
   const previous = save.records[loop][stageId]
   const bestClicks = Math.min(previous?.bestClicks ?? Infinity, clicks)
   save.records[loop][stageId] = { cleared: true, bestClicks, lastClicks: clicks }
+  rememberAttempt(save, loop, stageId, [])
   return { bestClicks, improved: !previous || bestClicks < previous.bestClicks }
+}
+
+export function rememberAttempt(save: SaveData, loop: Loop, stageId: number, selectedIds: readonly number[]) {
+  if (selectedIds.length) {
+    save.attempts ??= {}
+    save.attempts[loop] = { stageId, selectedIds: [...selectedIds] }
+  } else if (save.attempts?.[loop]?.stageId === stageId) {
+    delete save.attempts[loop]
+    if (!Object.keys(save.attempts).length) delete save.attempts
+  }
 }
 
 export function dutyTotals(save: SaveData) {

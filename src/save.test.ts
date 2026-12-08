@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { dutyTotals, loadSaveData, recordStageClear, SAVE_KEY, storeSaveData } from './save'
+import { dutyTotals, loadSaveData, recordStageClear, rememberAttempt, SAVE_KEY, storeSaveData } from './save'
 import { dutyStages, stages } from './stages'
 
 it('round-trips unlock, selected loop, clear status, best and latest moves', () => {
@@ -76,4 +76,30 @@ it('keeps the first twelve protected scores and all eighteen duty scores separat
   const converted = dutyStages.reduce((sum, stage) => sum + stage.optimalClicks, 0)
   const people = dutyStages.reduce((sum, stage) => sum + stage.points.length, 0)
   expect(dutyTotals(restored)).toEqual({ districts: 18, converted, survivors: people - converted })
+})
+
+it('restores unfinished moves in order and mute without changing completed reports', () => {
+  const save = loadSaveData()
+  save.loop2Unlocked = true
+  save.activeLoop = 2
+  save.muted = true
+  recordStageClear(save, 1, 2, 2)
+  rememberAttempt(save, 1, 2, [4])
+  rememberAttempt(save, 2, 13, [1, 0])
+  const restored = loadSaveData({ getItem: () => JSON.stringify(save) })
+  expect(restored).toEqual(save)
+  recordStageClear(restored, 2, 13, 6)
+  expect(restored.attempts).toEqual({ 1: { stageId: 2, selectedIds: [4] } })
+  rememberAttempt(restored, 1, 2, [])
+  expect(restored.attempts).toBeUndefined()
+  expect(restored.records[1][2]?.bestClicks).toBe(2)
+})
+
+it('ignores malformed, completed or unavailable saved attempts', () => {
+  const from = (attempts: object, loop2Unlocked = true) => loadSaveData({
+    getItem: () => JSON.stringify({ attempts, loop2Unlocked }),
+  }).attempts
+  expect(from({ 1: { stageId: 1, selectedIds: [0] }, 2: { stageId: 13, selectedIds: [2, 2] } })).toBeUndefined()
+  expect(from({ 1: { stageId: 13, selectedIds: [0] }, 2: { stageId: 13, selectedIds: [-1] } })).toBeUndefined()
+  expect(from({ 2: { stageId: 13, selectedIds: [0] } }, false)).toBeUndefined()
 })

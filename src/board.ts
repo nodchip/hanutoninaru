@@ -10,13 +10,14 @@ export class Board {
   private ctx: CanvasRenderingContext2D
   private observer: ResizeObserver
   private hovered?: number
+  private usingKeys = false
   private touch?: number
   private animation = 0
   private motion = !matchMedia('(prefers-reduced-motion: reduce)').matches
   private effect?: Impact
 
   constructor(readonly canvas: HTMLCanvasElement, readonly puzzle: Puzzle, select: (id: number) => void,
-    private readonly terminal: boolean, private readonly onPreview: (preview: Preview, touching: boolean) => void) {
+    private readonly terminal: boolean, private readonly onPreview: (preview: Preview, touching: boolean, usingKeys: boolean) => void) {
     this.ctx = canvas.getContext('2d')!
     this.observer = new ResizeObserver(() => this.resize())
     this.observer.observe(canvas)
@@ -38,15 +39,16 @@ export class Board {
       }
       return id
     }
-    const preview = (id?: number) => {
-      if (this.hovered === id) return
+    const preview = (id?: number, usingKeys = false) => {
+      if (this.hovered === id && this.usingKeys === usingKeys) return
+      this.usingKeys = usingKeys
       this.hovered = id
       this.refresh()
     }
     canvas.onpointermove = event => {
       if (event.pointerType === 'mouse' || event.pointerId === this.touch) preview(hit(event))
     }
-    canvas.onpointerleave = event => { if (event.pointerType === 'mouse') preview() }
+    canvas.onpointerleave = event => { if (event.pointerType === 'mouse' && !this.usingKeys) preview() }
     const cancelTouch = (event: PointerEvent) => {
       if (event.pointerId !== this.touch) return
       this.touch = undefined
@@ -54,8 +56,12 @@ export class Board {
       this.refresh()
     }
     canvas.onpointercancel = canvas.onlostpointercapture = cancelTouch
+    // The board handles the gesture itself. Suppress the browser's synthesized
+    // mouse gesture so a drag cannot consume the next tap on a tool button.
+    canvas.addEventListener('touchstart', event => event.preventDefault(), { passive: false })
     canvas.onpointerdown = event => {
       if (!event.isPrimary || event.button !== 0) return
+      this.usingKeys = false
       if (event.pointerType === 'mouse') {
         const id = hit(event)
         if (id !== undefined) select(id)
@@ -73,13 +79,54 @@ export class Board {
       cancelTouch(event)
       if (confirmed) select(id)
     }
+    const available = () => puzzle.stage.points.filter(point => !puzzle.selected.includes(point.id))
+    const first = (points: Point[]) => points.reduce<Point | undefined>((best, point) =>
+      !best || point.y < best.y || (point.y === best.y && point.x < best.x) ? point : best, undefined)
+    canvas.onfocus = () => {
+      if (canvas.matches(':focus-visible') && !puzzle.result.cleared) preview(first(available())?.id, true)
+    }
+    canvas.onblur = () => { if (this.usingKeys) preview() }
+    const directions: Record<string, [number, number] | undefined> = {
+      ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+    }
+    canvas.onkeydown = event => {
+      if (puzzle.result.cleared || event.altKey || event.ctrlKey || event.metaKey) return
+      const direction = directions[event.key]
+      const isSelect = event.key === 'Enter' || event.key === ' '
+      if (!direction && !isSelect) return
+      event.preventDefault()
+      const points = available()
+      const origin = puzzle.stage.points.find(point => point.id === this.hovered)
+      if (isSelect) {
+        if (event.repeat) return
+        if (this.usingKeys && origin && !points.includes(origin)) return
+        const target = this.usingKeys && origin && points.includes(origin) ? origin : first(points)
+        if (target) {
+          preview(target.id, true)
+          select(target.id)
+        }
+        return
+      }
+      if (!origin) { preview(first(points)?.id, true); return }
+      const [dx, dy] = direction!
+      let best: Point | undefined
+      let score = Infinity
+      for (const point of points) {
+        const forward = (point.x - origin.x) * dx + (point.y - origin.y) * dy
+        if (forward <= 0) continue
+        const side = (point.x - origin.x) * dy - (point.y - origin.y) * dx
+        const distance = forward ** 2 + 3 * side ** 2
+        if (distance < score) { best = point; score = distance }
+      }
+      preview(best?.id ?? (points.includes(origin) ? origin.id : first(points)?.id), true)
+    }
     this.resize()
   }
 
   destroy() { this.observer.disconnect(); this.clearEffects() }
 
   refresh() {
-    this.onPreview(this.prediction(), this.touch !== undefined)
+    this.onPreview(this.prediction(), this.touch !== undefined, this.usingKeys)
     this.draw()
   }
 
@@ -334,12 +381,14 @@ export class Board {
       if (selected.includes(p.id)) continue
       const lightIndex = fx?.lights.indexOf(p.id) ?? -1
       const since = lightIndex < 0 ? Infinity : elapsed - lightTime(lightIndex)
-      const covered = result.covered.has(p.id) && since >= 0
+      const covered = result.covered.has(p.id)
+      const glowing = covered && since >= 0
       const swell = since >= 0 && since < 320 ? Math.sin(since * .026) * (1 - since / 320) : 0
       const radius = dotRadius(p)
-      ctx.shadowBlur = covered ? 18 + 16 * Math.abs(swell) : 11
+      ctx.shadowBlur = glowing ? 18 + 16 * Math.abs(swell) : covered ? 2 : 11
       ctx.shadowColor = covered ? '#50ffff' : '#fb82ff'
-      this.circle(p, radius + swell * 9, covered ? '#72fff1' : '#ff9bfe', '#fff9ff')
+      this.circle(p, radius + swell * 9, glowing ? '#72fff1' : covered ? '#437d80' : '#ff9bfe',
+        covered ? '#cbfff5' : '#fff9ff')
       ctx.shadowBlur = 0
       if (covered) this.circle(p, radius * .34, '#e5fffa')
     }
@@ -360,9 +409,9 @@ export class Board {
       this.line({ a: { x: 0, y }, b: { x: WIDTH, y } }, 1, y % 96 ? '#273332' : '#364544')
     }
     for (const wire of result.links) {
-      this.line(wire, stage.band * 2, '#a5bea51c')
-      this.line(wire, 2, '#9eb7ad')
-      this.line({ a: { x: wire.a.x, y: wire.a.y + 4 }, b: { x: wire.b.x, y: wire.b.y + 4 } }, 1, '#647770')
+      this.line(wire, stage.band * 2, preview ? '#a5bea50d' : '#a5bea51c')
+      this.line(wire, 2, preview ? '#687f74' : '#9eb7ad')
+      if (!preview) this.line({ a: { x: wire.a.x, y: wire.a.y + 4 }, b: { x: wire.b.x, y: wire.b.y + 4 } }, 1, '#647770')
     }
     for (const p of stage.points) {
       if (selected.includes(p.id)) this.circle(p, p.radius, '#95b4a019', '#738e80')
@@ -372,10 +421,10 @@ export class Board {
       ctx.setLineDash([6, 6])
       this.circle(preview.point, preview.point.radius, '#ffffff00', '#d6bd8b')
       for (const wire of preview.links) {
-        this.line(wire, 2, '#d6bd8b')
         ctx.setLineDash([])
         this.line(wire, stage.band * 2, '#cdb88b25')
         ctx.setLineDash([6, 6])
+        this.line(wire, 3.5, '#ead098')
       }
       ctx.setLineDash([])
     }
