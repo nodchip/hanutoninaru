@@ -24,7 +24,7 @@ export interface SaveData {
   muted?: true
 }
 
-function emptySave(): SaveData {
+export function emptySave(): SaveData {
   return { loop2Unlocked: false, activeLoop: 1, records: { 1: {}, 2: {} } }
 }
 
@@ -75,9 +75,12 @@ export function loadSaveData(storage?: Pick<Storage, 'getItem'>): SaveData {
 
 export function storeSaveData(storage: Pick<Storage, 'setItem'> | undefined, save: SaveData) {
   try {
-    storage?.setItem(SAVE_KEY, JSON.stringify(save))
+    if (!storage) return false
+    storage.setItem(SAVE_KEY, JSON.stringify(save))
+    return true
   } catch {
     // The current session can continue with its in-memory progress.
+    return false
   }
 }
 

@@ -3,7 +3,7 @@ import { Board, dotRadius } from './board'
 import { dispatch } from './dispatch'
 import { lightTime } from './feedback'
 import { HEIGHT, inCircle, Puzzle, WIDTH } from './puzzle'
-import { dutyTotals, loadSaveData, recordStageClear, rememberAttempt, storeSaveData } from './save'
+import { dutyTotals, emptySave, loadSaveData, recordStageClear, rememberAttempt, storeSaveData } from './save'
 import { dutyStages, stages as protectedStages, stagesFor } from './stages'
 import './style.css'
 
@@ -16,7 +16,7 @@ let revealTimers: number[] = []
 const storage = (() => {
   try { return window.localStorage } catch { return undefined }
 })()
-const save = loadSaveData(storage)
+let save = loadSaveData(storage)
 audio.muted = save.muted === true
 const firstTitle = 'はぬとになる'
 const secondTitle = '人は死ぬと電柱になる'
@@ -124,6 +124,17 @@ function titleScreen() {
           <span class="art-wire"></span><i></i><i></i><i></i><i></i><i></i>
         </div>
       </div>
+      ${save.loop2Unlocked ? `
+        <footer class="title-footer"><button id="reset-records" class="quiet">プレイ記録を消す</button></footer>
+        <dialog id="reset-dialog" aria-labelledby="reset-heading" aria-describedby="reset-warning">
+          <h2 id="reset-heading">プレイ記録を消しますか？</h2>
+          <p id="reset-warning">このブラウザのプレイ記録がすべて消えます。<br>タイトルは初回の表示に戻ります。</p>
+          <p id="reset-error" role="alert" hidden>記録を消せませんでした。</p>
+          <form method="dialog" class="reset-actions">
+            <button autofocus>戻る</button>
+            <button id="confirm-reset" type="button">記録を消す</button>
+          </form>
+        </dialog>` : ''}
       ${stagePicker(terminal)}
     </section>`
   get('start').onclick = () => {
@@ -133,6 +144,23 @@ function titleScreen() {
   }
   if (hasReport) get('duty-report').onclick = ending
   if (save.loop2Unlocked) {
+    const dialog = get<HTMLDialogElement>('reset-dialog')
+    get('reset-records').onclick = () => {
+      get('reset-error').hidden = true
+      dialog.showModal()
+    }
+    get('confirm-reset').onclick = () => {
+      const clean = emptySave()
+      if (save.muted) clean.muted = true
+      if (!storeSaveData(storage, clean)) {
+        get('reset-error').hidden = false
+        return
+      }
+      save = clean
+      dialog.close()
+      titleScreen()
+      get('start').focus({ preventScroll: true })
+    }
     for (const loop of [1, 2] as const) {
       const id = `loop${loop}`
       get(id).onclick = () => {
@@ -511,6 +539,7 @@ function ending() {
   const { converted, survivors, districts } = dutyTotals(save)
   app.innerHTML = `
     <section class="report ending">
+      <button id="mute" class="quiet"></button>
       <p class="report-label">配電局　夜間報告</p>
       <h1 tabindex="-1">当直終了</h1>
       <p class="ending-count">夜間当直の最新報告　${districts} / ${dutyStages.length} 区画</p>
@@ -530,6 +559,8 @@ function ending() {
   get('restart-duty').onclick = () => startStage(0)
   get('end-home').onclick = titleScreen
   bindStagePicker()
+  bindMute()
 }
 
+app.addEventListener('click', () => audio.unlock(), { capture: true })
 titleScreen()

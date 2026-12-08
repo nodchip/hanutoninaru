@@ -81,6 +81,12 @@ p { text-wrap: pretty; }
 }
 .title-description { color: var(--muted); margin: 24px 0 34px; font-size: clamp(.93rem, 2vw, 1.15rem); }
 .title-actions, .result-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.title-footer { display: flex; justify-content: flex-end; }
+.title-footer button { color: var(--muted); }
+#reset-dialog { width: min(calc(100% - 24px), 470px); padding: 20px; }
+#reset-dialog p { margin-top: 12px; color: var(--muted); line-height: 1.6; }
+.reset-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+#confirm-reset { color: var(--gold); }
 .loop-switch { display: flex; gap: 6px; margin-bottom: 14px; }
 .loop-switch button { background: transparent; color: var(--muted); }
 .loop-switch button[aria-pressed="true"] { background: var(--panel); border-color: var(--pink); color: var(--text); }
@@ -256,6 +262,8 @@ canvas:focus-visible { outline: 2px solid var(--gold); outline-offset: -4px; }
   background: linear-gradient(transparent 95%, #8aac9525 100%) 0 0 / 100% 7px, var(--panel);
 }
 .report-label { width: fit-content; color: var(--gold); font: .79rem ui-monospace, monospace; letter-spacing: .13em; margin-bottom: 16px; }
+.ending { position: relative; }
+.ending #mute { position: absolute; top: 4px; right: 4px; }
 .report h1 { font-size: clamp(1.9rem, 6vw, 3.4rem); line-height: 1.25; }
 .report-copy { margin: 28px 0; display: grid; gap: .75em; color: var(--muted); line-height: 1.8; }
 .report-actions { display: flex; flex-wrap: wrap; gap: 8px; }
